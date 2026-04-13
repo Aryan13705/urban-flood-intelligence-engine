@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dynamic ML Flood Map | Leaflet</title>
+    <!-- Leaflet CSS -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
+    <!-- FontAwesome for Icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        body, html { margin: 0; padding: 0; height: 100%; font-family: 'Inter', sans-serif; }
+        #map { height: 100vh; width: 100%; }
+        .title-banner {
+            position: fixed; top: 20px; left: 50%; transform: translateX(-50%); z-index: 1000;
+            background: rgba(255, 255, 255, 0.95); padding: 15px 30px; border-radius: 15px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.15); text-align: center; min-width: 300px;
+        }
+        .legend {
+            position: fixed; bottom: 30px; left: 20px; z-index: 1000; background: white;
+            padding: 15px; border-radius: 10px; box-shadow: 0 4px 10px rgba(0,0,0,0.1);
+            font-size: 13px; line-height: 1.6;
+        }
+        .risk-dot { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-right: 8px; }
+        .popup-card { min-width: 220px; }
+        .status-badge { display: block; padding: 6px; border-radius: 6px; text-align: center; color: white; font-weight: bold; margin-top: 10px; }
+    </style>
+</head>
+<body>
+
+    <div class="title-banner">
+        <h2 style="margin: 0; color: #2c3e50;">🌊 Delhi-NCR Leaflet Map</h2>
+        <div id="stats" style="margin-top: 5px; font-size: 14px;">Fetching live ML predictions...</div>
+    </div>
+
+    <div class="legend">
+        <b>Flood Risk Levels</b><br>
+        <span class="risk-dot" style="background: #e74c3c;"></span> High<br>
+        <span class="risk-dot" style="background: #f39c12;"></span> Moderate<br>
+        <span class="risk-dot" style="background: #27ae60;"></span> Low<br>
+        <hr style="margin: 8px 0;">
+        <small id="update-time" style="color: #7f8c8d;">Syncing data...</small>
+    </div>
+
+    <div id="map"></div>
+
+    <!-- Leaflet JS -->
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+    
+    <script>
+        // Init map
+        const map = L.map('map').setView([28.6139, 77.2090], 11);
+        L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
+            attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>'
+        }).addTo(map);
+
+        const markersLayer = L.layerGroup().addTo(map);
+
+        async function updateMap() {
+            try {
+                const response = await fetch('/api/real-predict');
+                const data = await response.json();
+                
+                if (data.results) {
+                    markersLayer.clearLayers();
+                    let risks = { High: 0, Moderate: 0, Low: 0 };
+                    
+                    data.results.forEach(p => {
+                        risks[p.ml_risk]++;
+                        
+                        const color = p.ml_risk === 'High' ? '#e74c3c' : p.ml_risk === 'Moderate' ? '#f39c12' : '#27ae60';
+                        
+                        const marker = L.circleMarker([p.lat, p.lon], {
+                             radius: 12, fillColor: color, color: "#fff", weight: 2, opacity: 1, fillOpacity: 0.8
+                        });
+
+                        const popupContent = `
+                            <div class="popup-card">
+                                <h3 style="margin:0; font-size:16px;">${p.location}</h3>
+                                <div style="font-size:12px; color:#7f8c8d; margin-bottom:8px;">${p.region}</div>
+                                <hr style="margin:8px 0; border:0; border-top:1px solid #eee;">
+                                <div style="font-size:13px; line-height:1.5;">
+                                    🌧 <b>Rainfall:</b> ${p.inputs.rainfall_mm_hr.toFixed(2)} mm/hr<br>
+                                    ⛰ <b>Elevation:</b> ${p.inputs.elevation_m} m<br>
+                                    🎯 <b>ML Confidence:</b> ${(p.ml_confidence * 100).toFixed(1)}%
+                                </div>
+                                <div class="status-badge" style="background: ${color};">${p.ml_risk} ML Risk</div>
+                            </div>
+                        `;
+                        
+                        marker.bindPopup(popupContent).addTo(markersLayer);
+                        marker.bindTooltip(`<b>${p.location}</b>`, { direction: 'top', offset: [0, -10] });
+                    });
+
+                    // Update UI Stats and Time
+                    document.getElementById('stats').innerHTML = 
+                        `<span style="color:#e74c3c;">⬤ High: ${risks.High}</span> &nbsp;|&nbsp; 
+                         <span style="color:#f39c12;">⬤ Moderate: ${risks.Moderate}</span> &nbsp;|&nbsp; 
+                         <span style="color:#27ae60;">⬤ Low: ${risks.Low}</span>`;
+                    
+                    document.getElementById('update-time').innerText = 
+                        `Last Sync: ${new Date().toLocaleTimeString()}`;
+                }
+            } catch (err) { 
+                console.error('Error fetching ML data:', err); 
+                document.getElementById('stats').innerText = "⚠️ Connection Error (API Down)";
+            }
+        }
+
+        // Initial Load and Polling
+        updateMap();
+        setInterval(updateMap, 60000); // Refresh every 60 seconds
+    </script>
+</body>
+</html>

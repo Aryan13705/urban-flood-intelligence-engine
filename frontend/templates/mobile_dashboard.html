@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, minimal-ui">
+  <title>Urban Flood Mobile</title>
+
+  <!-- Google Fonts & Icons -->
+  <link href="https://fonts.googleapis.com/css?family=Roboto:100,300,400,500,700,900|Material+Icons" rel="stylesheet" type="text/css">
+  
+  <!-- Quasar CSS -->
+  <link href="https://cdn.jsdelivr.net/npm/quasar@2.14.2/dist/quasar.prod.css" rel="stylesheet" type="text/css">
+  <!-- Leaflet CSS -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+
+  <style>
+    body { 
+      background: #030508 radial-gradient(circle at top right, rgba(59, 130, 246, 0.15), transparent 40%),
+                  radial-gradient(circle at bottom left, rgba(168, 85, 247, 0.15), transparent 40%); 
+      color: #f1f5f9;
+      font-family: 'Roboto', sans-serif;
+    }
+    #map { height: 100%; width: 100%; min-height: 400px; }
+    .bg-dark { background: rgba(10, 14, 21, 0.7) !important; backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); }
+    .bg-darker { background: rgba(3, 5, 8, 0.8) !important; backdrop-filter: blur(15px); -webkit-backdrop-filter: blur(15px); }
+    .q-item--active { background: rgba(34, 211, 238, 0.1) !important; border-left: 4px solid #22d3ee !important; }
+    .glass-card { background: rgba(18, 22, 31, 0.55) !important; backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); border: 1px solid rgba(255,255,255,0.08); box-shadow: 0 8px 24px rgba(0,0,0,0.2) !important; transition: transform 0.2s; }
+    .risk-dot { width: 12px; height: 12px; border-radius: 50%; display: inline-block; margin-right: 8px; position:relative; }
+    .risk-dot::after { content:''; position:absolute; inset:-3px; border-radius:50%; border:1px solid currentColor; opacity:0.5; }
+    .risk-High { background: #ff4d4d; color: #ff4d4d; box-shadow: 0 0 15px #ff4d4d; }
+    .risk-Moderate { background: #fbbf24; color: #fbbf24; box-shadow: 0 0 15px #fbbf24; }
+    .risk-Low { background: #34d399; color: #34d399; box-shadow: 0 0 15px #34d399; }
+    .score-badge { font-weight: 800; border-radius: 4px; padding: 2px 6px; }
+  </style>
+</head>
+
+<body>
+  {% raw %}
+  <div id="q-app">
+    <q-layout view="lHh Lpr lFf" class="shadow-2 rounded-borders">
+      
+      <!-- HEADER -->
+      <q-header elevated class="bg-dark text-white">
+        <q-toolbar>
+          <q-btn flat dense round icon="menu" aria-label="Menu" @click="leftDrawerOpen = !leftDrawerOpen" ></q-btn>
+          <q-toolbar-title>
+            Urban Flood Engine
+            <q-badge color="negative" class="q-ml-sm" v-if="highRiskCount > 0">{{ highRiskCount }} Alerts</q-badge>
+          </q-toolbar-title>
+          <q-btn flat round dense icon="sync" :loading="syncing" @click="syncData" ></q-btn>
+        </q-toolbar>
+      </q-header>
+
+      <!-- LEFT DRAWER (Ward List) -->
+      <q-drawer v-model="leftDrawerOpen" show-if-above bordered dark class="bg-darker">
+        <q-list dark>
+          <q-item-label header class="text-grey-5">NCR Wards</q-item-label>
+          
+          <q-item v-for="ward in wards" :key="ward.ward_id" clickable v-ripple :active="activeWardId === ward.ward_id" @click="selectWard(ward)">
+            <q-item-section avatar>
+              <div :class="['risk-dot', 'risk-' + ward.flood_risk]"></div>
+            </q-item-section>
+            <q-item-section>
+              <q-item-label>{{ ward.location }}</q-item-label>
+              <q-item-label caption class="text-grey-6">{{ ward.region }} • Score: {{ ward.readiness_score }}</q-item-label>
+            </q-item-section>
+            <q-item-section side>
+              <q-badge :color="getGradeColor(ward.readiness_grade)" text-color="black">{{ ward.readiness_grade }}</q-badge>
+            </q-item-section>
+          </q-item>
+        </q-list>
+      </q-drawer>
+
+      <!-- PAGE CONTENT -->
+      <q-page-container>
+        <q-page padding class="bg-dark">
+          
+          <!-- MOBILE DASHBOARD VIEW -->
+          <div v-if="tab === 'dashboard'">
+            <div class="row q-col-gutter-sm q-mb-md">
+              <div class="col-6">
+                <q-card dark bordered class="glass-card text-center q-pa-sm">
+                  <div class="text-grey-5 text-caption">AVG READINESS</div>
+                  <div class="text-h5 text-bold text-primary">{{ avgReadiness }}</div>
+                </q-card>
+              </div>
+              <div class="col-6">
+                <q-card dark bordered class="glass-card text-center q-pa-sm">
+                  <div class="text-grey-5 text-caption">ACTIVE WARDS</div>
+                  <div class="text-h5 text-bold">{{ wards.length }}</div>
+                </q-card>
+              </div>
+            </div>
+
+            <!-- MAP SECTION -->
+            <q-card dark bordered class="glass-card q-mb-md" style="height: 300px; overflow: hidden;">
+              <div id="map"></div>
+            </q-card>
+
+            <!-- CRITICAL WARD ALERTS -->
+            <div class="text-subtitle2 text-grey-5 q-mb-sm">CRITICAL ALERTS</div>
+            <q-list dark padding v-if="criticalWards.length">
+              <q-item v-for="w in criticalWards" :key="w.ward_id" class="q-mb-xs glass-card rounded-borders">
+                <q-item-section avatar>
+                  <q-icon name="warning" color="negative" ></q-icon>
+                </q-item-section>
+                <q-item-section>
+                  <q-item-label class="text-bold text-negative">{{ w.location }}</q-item-label>
+                  <q-item-label caption class="text-grey-6">Score {{ w.readiness_score }} (Grade {{ w.readiness_grade }})</q-item-label>
+                </q-item-section>
+                <q-item-section side>
+                  <q-btn flat round dense icon="chevron_right" @click="selectWard(w)" ></q-btn>
+                </q-item-section>
+              </q-item>
+            </q-list>
+            <div v-else class="text-center text-grey-7 q-pa-md">No critical alerts detected</div>
+          </div>
+
+          <!-- MAP TAB VIEW -->
+          <div v-else-if="tab === 'map_view'" style="height: calc(100vh - 150px); position: relative;">
+            <q-card dark bordered class="glass-card full-height" style="overflow: hidden; display: flex; flex-direction: column;">
+              <div class="q-pa-sm bg-darker text-bold text-grey-5 flex justify-between items-center">
+                <span>Live Flood Map</span>
+                <q-btn flat round dense icon="my_location" @click="resetMapView" ></q-btn>
+              </div>
+              <div id="map" style="flex: 1; min-height: 0;"></div>
+            </q-card>
+          </div>
+
+          <!-- ANALYTICS TAB -->
+          <div v-else-if="tab === 'analytics'">
+             <q-card dark bordered class="glass-card q-pa-md">
+                <div class="text-h6 text-primary q-mb-md">Risk Distribution</div>
+                <div class="row q-gutter-sm">
+                   <q-chip dark outline color="negative" text-color="white" icon="error">High: {{ riskBreakdown.High }}</q-chip>
+                   <q-chip dark outline color="warning" text-color="white" icon="warning">Mod: {{ riskBreakdown.Moderate }}</q-chip>
+                   <q-chip dark outline color="positive" text-color="white" icon="check_circle">Low: {{ riskBreakdown.Low }}</q-chip>
+                </div>
+                <div class="q-mt-xl text-center text-grey-6">
+                   <q-icon name="insights" size="64px" class="q-mb-md" ></q-icon>
+                   <div>Detailed charts optimized for mobile viewport</div>
+                </div>
+             </q-card>
+          </div>
+
+        </q-page>
+
+        <!-- WARD DETAIL BOTTOM SHEET -->
+        <q-dialog v-model="detailView" position="bottom" full-width>
+          <q-card dark class="bg-darker" style="border-radius: 20px 20px 0 0;">
+            <q-card-section class="row items-center q-pb-none">
+              <div class="text-h6">{{ selectedWard?.location }}</div>
+              <q-space ></q-space>
+              <q-btn icon="close" flat round dense v-close-popup ></q-btn>
+            </q-card-section>
+
+            <q-card-section>
+              <div class="row q-col-gutter-sm">
+                <div class="col-4 text-center">
+                  <div class="text-caption text-grey-6">Risk</div>
+                  <q-badge :class="'risk-' + selectedWard?.flood_risk" text-color="black">{{ selectedWard?.flood_risk }}</q-badge>
+                </div>
+                <div class="col-4 text-center">
+                  <div class="text-caption text-grey-6">Readiness</div>
+                  <div class="text-bold text-primary">{{ selectedWard?.readiness_score }}</div>
+                </div>
+                <div class="col-4 text-center">
+                  <div class="text-caption text-grey-6">Grade</div>
+                  <q-badge :color="getGradeColor(selectedWard?.readiness_grade)" text-color="black">{{ selectedWard?.readiness_grade }}</q-badge>
+                </div>
+              </div>
+
+              <q-separator dark class="q-my-md" ></q-separator>
+              
+              <div class="text-subtitle2 text-grey-5">Engine Recommendation</div>
+              <div class="q-pa-sm bg-blue-10 rounded-borders q-mt-xs text-body2">
+                {{ selectedWard?.risk_recommendation }}
+              </div>
+
+              <div class="text-subtitle2 text-grey-5 q-mt-md">Details</div>
+              <div class="row q-wrap q-gutter-xs q-mt-xs">
+                <q-chip dark dense color="grey-9">Rain: {{ selectedWard?.inputs.rainfall_mm_hr }} mm/h</q-chip>
+                <q-chip dark dense color="grey-9">Elev: {{ selectedWard?.inputs.elevation_m }}m</q-chip>
+                <q-chip dark dense color="grey-9">Pumps: {{ selectedWard?.infrastructure.pump_count }}</q-chip>
+              </div>
+            </q-card-section>
+            
+            <q-separator dark ></q-separator>
+            <q-card-actions align="right" class="q-px-md q-py-sm">
+              <q-btn flat label="View on Map" color="primary" v-close-popup @click="focusOnMap(selectedWard)" ></q-btn>
+            </q-card-actions>
+          </q-card>
+        </q-dialog>
+
+      </q-page-container>
+
+      <!-- BOTTOM NAV -->
+      <q-footer bordered class="bg-dark text-white">
+        <q-tabs v-model="tab" dense class="text-grey" active-color="primary" indicator-color="primary" align="justify" narrow-indicator>
+          <q-tab name="dashboard" icon="dashboard" label="Home" ></q-tab>
+          <q-tab name="map_view" icon="map" label="Map" ></q-tab>
+          <q-tab name="analytics" icon="bar_chart" label="Stats" ></q-tab>
+          <q-tab name="alerts" icon="notifications" label="Alerts" ></q-tab>
+        </q-tabs>
+      </q-footer>
+
+    </q-layout>
+  </div>
+  {% endraw %}
+
+  <!-- Quasar Scripts -->
+  <script src="https://cdn.jsdelivr.net/npm/vue@3/dist/vue.global.prod.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/quasar@2.14.2/dist/quasar.umd.prod.js"></script>
+  <!-- Leaflet JS -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+  <script>
+    {% raw %}
+    const { ref, onMounted, computed, watch } = Vue
+
+    const app = Vue.createApp({
+      setup () {
+        const leftDrawerOpen = ref(false)
+        const tab = ref('dashboard')
+        const wards = ref([])
+        const activeWardId = ref(null)
+        const selectedWard = ref(null)
+        const detailView = ref(false)
+        const syncing = ref(false)
+        let map = null
+        let markers = {}
+
+        const highRiskCount = computed(() => wards.value.filter(w => w.flood_risk === 'High').length)
+        const avgReadiness = computed(() => {
+          if (!wards.value.length) return 0
+          const sum = wards.value.reduce((acc, w) => acc + w.readiness_score, 0)
+          return (sum / wards.value.length).toFixed(1)
+        })
+        const criticalWards = computed(() => wards.value.filter(w => ['D', 'F'].includes(w.readiness_grade)))
+        const riskBreakdown = computed(() => {
+            const counts = { High: 0, Moderate: 0, Low: 0 }
+            wards.value.forEach(w => counts[w.flood_risk]++)
+            return counts
+        })
+
+        const getGradeColor = (grade) => {
+          const colors = { A: 'positive', B: 'info', C: 'warning', D: 'orange', F: 'negative' }
+          return colors[grade] || 'grey'
+        }
+
+        const syncData = async () => {
+          syncing.value = true
+          try {
+            const res = await fetch('/api/wards')
+            const json = await res.json()
+            wards.value = json.wards
+            updateMapMarkers()
+          } catch (e) {
+            console.error(e)
+          } finally {
+            syncing.value = false
+          }
+        }
+
+        const initMap = () => {
+          if (map) return
+          map = L.map('map', { zoomControl: false, attributionControl: false }).setView([28.6139, 77.2090], 11)
+          L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png').addTo(map)
+        }
+
+        const updateMapMarkers = () => {
+            if (!map) return
+            Object.values(markers).forEach(m => map.removeLayer(m))
+            markers = {}
+            
+            wards.value.forEach(ward => {
+                const color = ward.flood_risk === 'High' ? '#ff4d4d' : ward.flood_risk === 'Moderate' ? '#f0a500' : '#2ecc71'
+                const m = L.circleMarker([ward.coordinates.lat, ward.coordinates.lon], {
+                    radius: 8, color, fillColor: color, fillOpacity: 0.8
+                }).addTo(map)
+                m.on('click', () => selectWard(ward))
+                markers[ward.ward_id] = m
+            })
+        }
+
+        const selectWard = (ward) => {
+          selectedWard.value = ward
+          activeWardId.value = ward.ward_id
+          detailView.value = true
+        }
+
+        const focusOnMap = (ward) => {
+            if (map && ward) {
+                map.setView([ward.coordinates.lat, ward.coordinates.lon], 13)
+            }
+        }
+
+        onMounted(() => {
+          syncData()
+          setTimeout(initMap, 500)
+        })
+
+        watch(tab, (newTab) => {
+            if (newTab === 'dashboard' || newTab === 'map_view') {
+                setTimeout(() => {
+                    if (map) {
+                        map.invalidateSize();
+                        initMap();
+                    }
+                }, 100);
+            }
+        })
+
+        const resetMapView = () => {
+            if (map) map.setView([28.6139, 77.2090], 11)
+        }
+
+        return {
+          leftDrawerOpen, tab, wards, activeWardId, selectedWard, detailView, syncing,
+          highRiskCount, avgReadiness, criticalWards, riskBreakdown,
+          getGradeColor, syncData, selectWard, focusOnMap, resetMapView
+        }
+      }
+    })
+
+    app.use(Quasar)
+    app.mount('#q-app')
+    {% endraw %}
+  </script>
+</body>
+</html>

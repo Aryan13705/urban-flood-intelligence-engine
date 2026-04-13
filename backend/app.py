@@ -19,24 +19,42 @@ POST /api/ml/predict              ML-based prediction from JSON body
 import os
 import pandas as pd
 from flask import Flask, jsonify, request, abort, render_template, redirect
+import joblib
+from datetime import datetime
 
-from flood_risk import calculate_flood_risk
+from flood_risk import calculate_flood_risk, explain_prediction
+from recommendation_engine import get_recommendation
 from readiness_score import score_all_wards, calculate_readiness
+from weather_service import get_ncr_weather_cached, get_nearest_city_weather, OPENWEATHER_API_KEY
+from real_time_map import generate_real_time_map
+from firebase_service import firebase_service
 
 # ── App setup ──────────────────────────────────────────────────────────────────
-BASE_DIR   = os.path.dirname(os.path.abspath(__file__))
-CSV_PATH   = os.path.join(BASE_DIR, "flood_data.csv")
+BACKEND_DIR  = os.path.dirname(os.path.abspath(__file__))
+ROOT_DIR     = os.path.dirname(BACKEND_DIR)
+DATA_DIR     = os.path.join(ROOT_DIR, "data")
+FRONTEND_DIR = os.path.join(ROOT_DIR, "frontend")
 
-app = Flask(__name__, template_folder="templates", static_folder="static")
+CSV_PATH   = os.path.join(DATA_DIR, "flood_data.csv")
+
+app = Flask(__name__, 
+            template_folder=os.path.join(FRONTEND_DIR, "templates"), 
+            static_folder=os.path.join(FRONTEND_DIR, "static"))
 
 REQUIRED_BASE = {"location", "rainfall_mm_hr", "elevation_m", "drainage_capacity_mm_hr"}
 WARD_COLS     = {"ward_id", "population", "area_km2", "drain_length_km",
-                 "pump_count", "days_since_last_drain_clean", "historical_flood_events"}
+                 "pump_count", "days_since_last_drain_clean", "historical_flood_events", "region"}
 
 
 # ── Data helpers ────────────────────────────────────────────────────────────────
 
 def _load_csv() -> pd.DataFrame:
+    # Try Firestore first, then fall back to local CSV
+    firestore_data = firebase_service.get_all_wards()
+    if firestore_data:
+        print("🟢 Using Firestore as primary dataset.")
+        return pd.DataFrame(firestore_data)
+
     if not os.path.exists(CSV_PATH):
         abort(500, description=f"Data file not found: {CSV_PATH}")
     df = pd.read_csv(CSV_PATH)
@@ -52,26 +70,69 @@ def _load_csv() -> pd.DataFrame:
 def _load_ward_csv() -> pd.DataFrame:
     df = _load_csv()
     all_cols = REQUIRED_BASE | WARD_COLS | {"latitude", "longitude"}
-    numeric_cols = all_cols - {"location", "ward_id"}   # keep ward_id as string
+    numeric_cols = all_cols - {"location", "ward_id", "region"}   # keep ward_id, region as string
     for col in numeric_cols:
         if col in df.columns:
             df[col] = pd.to_numeric(df[col], errors="coerce")
     df["ward_id"] = df["ward_id"].astype(str)
-    df["flood_risk"] = df.apply(
-        lambda r: calculate_flood_risk(r["rainfall_mm_hr"], r["elevation_m"], r["drainage_capacity_mm_hr"]),
-        axis=1,
-    )
+
+    # Fetch Real-time Weather Data
+    weather_data = None
+    try:
+        weather_data = get_ncr_weather_cached(OPENWEATHER_API_KEY)
+    except Exception as e:
+        print(f"Weather fetch failed: {e}")
+
+    # Load ML Model artifacts
+    model = joblib.load(os.path.join(DATA_DIR, "high_perf_flood_model.pkl"))
+    le = joblib.load(os.path.join(DATA_DIR, "high_perf_encoder.pkl"))
+
+    # Process each row
+    def apply_ml_intelligence(row):
+        rain = row["rainfall_mm_hr"]
+        duration = 0
+        if weather_data:
+            nearest = get_nearest_city_weather(row["latitude"], row["longitude"], weather_data)
+            if nearest and "real_time" in nearest and "rainfall_mm" in nearest["real_time"]:
+                rain = nearest["real_time"]["rainfall_mm"]
+            if nearest and "rain_duration_hrs" in nearest:
+                duration = nearest["rain_duration_hrs"]
+        
+        # Risk calculation: Now including duration factor
+        # Note: high_perf_flood_model only takes [rain, elevation, drainage]
+        # We augment the final risk assessment with our custom logic
+        X = [[float(rain), float(row["elevation_m"]), float(row["drainage_capacity_mm_hr"])]]
+        model_risk_idx = model.predict(X)[0]
+        model_risk = le.inverse_transform([model_risk_idx])[0]
+        
+        # We override/augment with our rule-set if durations are extreme
+        calculated_risk = calculate_flood_risk(float(rain), float(row["elevation_m"]), float(row["drainage_capacity_mm_hr"]), duration)
+        
+        # Final decision: Use the more conservative (higher) risk if they differ
+        risk_priority = {"High": 3, "Moderate": 2, "Low": 1}
+        final_risk = model_risk if risk_priority.get(model_risk, 0) >= risk_priority.get(calculated_risk, 0) else calculated_risk
+
+        # Explain and Recommend
+        explanation = explain_prediction(float(rain), float(row["elevation_m"]), float(row["drainage_capacity_mm_hr"]), duration)
+        risk_rec = get_recommendation(final_risk)
+        
+        return pd.Series([rain, duration, final_risk, explanation, risk_rec])
+
+    df[["rainfall_mm_hr", "rain_duration_hrs", "flood_risk", "explanation", "risk_recommendation"]] = df.apply(apply_ml_intelligence, axis=1)
+    
     df = score_all_wards(df)
     return df
 
 
 
 def _row_to_pred(row: pd.Series) -> dict:
-    risk = calculate_flood_risk(
-        float(row["rainfall_mm_hr"]),
-        float(row["elevation_m"]),
-        float(row["drainage_capacity_mm_hr"]),
-    )
+    # Use ML model for legacy helpers as well to ensure total consistency
+    model = joblib.load(os.path.join(DATA_DIR, "high_perf_flood_model.pkl"))
+    le = joblib.load(os.path.join(DATA_DIR, "high_perf_encoder.pkl"))
+    
+    X = [[float(row["rainfall_mm_hr"]), float(row["elevation_m"]), float(row["drainage_capacity_mm_hr"])]]
+    pred_idx = model.predict(X)[0]
+    risk = le.inverse_transform([pred_idx])[0]
     return {
         "location":   row["location"],
         "inputs": {
@@ -87,6 +148,7 @@ def _ward_to_dict(row: pd.Series) -> dict:
     return {
         "ward_id":          row.get("ward_id", ""),
         "location":         row["location"],
+        "region":           row.get("region", "NCR"),
         "coordinates":      {"lat": float(row.get("latitude", 0)),
                              "lon": float(row.get("longitude", 0))},
         "population":       int(row.get("population", 0)),
@@ -99,10 +161,13 @@ def _ward_to_dict(row: pd.Series) -> dict:
         },
         "inputs": {
             "rainfall_mm_hr":          float(row["rainfall_mm_hr"]),
+            "rain_duration_hrs":       float(row.get("rain_duration_hrs", 0)),
             "elevation_m":             float(row["elevation_m"]),
             "drainage_capacity_mm_hr": float(row["drainage_capacity_mm_hr"]),
         },
         "flood_risk":       row.get("flood_risk", ""),
+        "risk_recommendation": row.get("risk_recommendation", ""),
+        "explanation":      row.get("explanation", []),
         "readiness_score":  float(row.get("readiness_score", 0)),
         "readiness_grade":  row.get("readiness_grade", ""),
         "recommendations":  row.get("recommendations", []),
@@ -114,7 +179,16 @@ def _ward_to_dict(row: pd.Series) -> dict:
 
 @app.get("/")
 def home():
+    user_agent = request.headers.get('User-Agent', '').lower()
+    is_mobile = any(m in user_agent for m in ['mobile', 'android', 'iphone', 'ipad'])
+    if is_mobile:
+        return redirect("/mobile-dashboard")
     return redirect("/dashboard")
+
+
+@app.get("/mobile-dashboard")
+def mobile_dashboard():
+    return render_template("mobile_dashboard.html")
 
 
 @app.get("/health")
@@ -257,6 +331,95 @@ def readiness_summary():
     })
 
 
+@app.get("/api/real-predict")
+def real_predict_all():
+    """
+    Fetches real-time rainfall and predicts flood risk using the high-performance ML model.
+    """
+    try:
+        # 1. Load ward data
+        df = _load_csv()
+
+        # 2. Fetch weather info (from cache)
+        weather_data = get_ncr_weather_cached(OPENWEATHER_API_KEY)
+
+        # 3. Load ML model artifacts
+        # Using the high-performance model trained specifically on [rain, elevation, drainage]
+        model_path = os.path.join(DATA_DIR, "high_perf_flood_model.pkl")
+        encoder_path = os.path.join(DATA_DIR, "high_perf_encoder.pkl")
+        
+        if not os.path.exists(model_path):
+            return jsonify({"error": "High-performance model not found. Run training script first."}), 500
+            
+        model = joblib.load(model_path)
+        le = joblib.load(encoder_path)
+
+        predictions = []
+        for _, row in df.iterrows():
+            # Determine rainfall: map to nearest NCR city if available
+            rain = row["rainfall_mm_hr"]
+            source = "csv_baseline"
+            
+            if weather_data:
+                nearest = get_nearest_city_weather(row["latitude"], row["longitude"], weather_data)
+                if nearest and "real_time" in nearest and "rainfall_mm" in nearest["real_time"]:
+                    rain = nearest["real_time"]["rainfall_mm"]
+                    source = "openweather_realtime"
+
+            # Execute ML Inference
+            # Features: rainfall_mm_hr, elevation_m, drainage_capacity_mm_hr
+            X = [[float(rain), float(row["elevation_m"]), float(row["drainage_capacity_mm_hr"])]]
+            pred_idx = model.predict(X)[0]
+            probs = model.predict_proba(X)[0]
+
+            predictions.append({
+                "ward_id": row["ward_id"],
+                "location": row["location"],
+                "region": row.get("region", "NCR"),
+                "data_source": source,
+                "inputs": {
+                    "rainfall_mm_hr": rain,
+                    "elevation_m": float(row["elevation_m"]),
+                    "drainage_sqp": float(row["drainage_capacity_mm_hr"])
+                },
+                "ml_risk": le.inverse_transform([pred_idx])[0],
+                "ml_confidence": round(float(probs[pred_idx]), 4),
+                "explanation": explain_prediction(float(rain), float(row["elevation_m"]), float(row["drainage_capacity_mm_hr"])),
+                "risk_recommendation": get_recommendation(le.inverse_transform([pred_idx])[0]),
+                "lat": float(row["latitude"]),
+                "lon": float(row["longitude"])
+            })
+
+        return jsonify({
+            "service": "Real-time ML Predictor",
+            "timestamp": datetime.now().isoformat(),
+            "count": len(predictions),
+            "results": predictions
+        })
+
+    except Exception as e:
+        print(f"Error in /api/real-predict: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@app.get("/map/real-time")
+def show_real_time_map():
+    """Renders the real-time ML prediction map using Folium."""
+    try:
+        fmap = generate_real_time_map()
+        # Return the HTML representation of the map
+        return fmap._repr_html_()
+    except Exception as e:
+        print(f"Error generating real-time map: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@app.get("/map/leaflet")
+def show_leaflet_map():
+    """Renders the real-time ML prediction map using dynamic Leaflet.js."""
+    return render_template("real_time_leaflet.html")
+
+
 @app.post("/api/ml/predict")
 def ml_predict():
     try:
@@ -300,4 +463,4 @@ def handle_error(exc):
 # ── Entry point ─────────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
-    app.run(debug=True, port=5000)
+    app.run(debug=True, port=5001)

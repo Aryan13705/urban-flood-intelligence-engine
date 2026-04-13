@@ -13,6 +13,7 @@ const MAP_TILE = 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png'
 let allWards = [];
 let summary = {};
 let map = null;
+let markersLayer = null; // New LayerGroup for easy clearing
 let markers = {};
 let activeWardId = null;
 let riskFilter = 'all';
@@ -29,6 +30,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         renderBarChart();
         renderAlerts();
         hideLoading();
+
+        // Start Auto-Refresh Polling (every 60s)
+        setInterval(syncRealTimeData, 60000);
     } catch (err) {
         console.error('Dashboard boot error:', err);
         document.querySelector('.loading-text').textContent = 'Error loading data — check console.';
@@ -37,14 +41,51 @@ document.addEventListener('DOMContentLoaded', async () => {
 
 // ── Data fetch ────────────────────────────────────────────────────────────────
 async function loadData() {
-    const [wardsRes, sumRes] = await Promise.all([
-        fetch('/api/wards'),
-        fetch('/api/readiness-summary'),
-    ]);
-    const wardsJson = await wardsRes.json();
-    const sumJson = await sumRes.json();
-    allWards = wardsJson.wards;
-    summary = sumJson;
+    const res = await fetch('/api/wards');
+    const json = await res.json();
+    allWards = json.wards;
+    
+    // Dynamically calculate summary KPIs client-side
+    const risks = { High: 0, Moderate: 0, Low: 0 };
+    let totalScore = 0;
+    allWards.forEach(w => {
+        risks[w.flood_risk] = (risks[w.flood_risk] || 0) + 1;
+        totalScore += w.readiness_score;
+    });
+
+    summary = {
+        total_wards: allWards.length,
+        avg_readiness: allWards.length > 0 ? (totalScore / allWards.length).toFixed(1) : 0,
+        risk_breakdown: risks
+    };
+}
+
+/**
+ * Sync function runs every 60s to refresh state without full page reload.
+ */
+async function syncRealTimeData() {
+    const statusEl = document.getElementById('syncStatus');
+    if (statusEl) statusEl.textContent = 'Syncing...';
+    
+    try {
+        await loadData();
+        
+        // Update Map Markers
+        if (markersLayer) markersLayer.clearLayers();
+        markers = {};
+        allWards.forEach(ward => placeMarker(ward));
+        
+        // Update UI Components
+        renderTopStats();
+        updateCharts();
+        renderAlerts();
+        renderWardList(allWards); // Re-render list to reflect any risk changes
+
+        if (statusEl) statusEl.textContent = `Live: ${new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}`;
+    } catch (err) {
+        console.error('Sync failed:', err);
+        if (statusEl) statusEl.textContent = 'Sync Error';
+    }
 }
 
 // ── Map ───────────────────────────────────────────────────────────────────────
@@ -63,6 +104,7 @@ function initMap() {
 
     L.control.zoom({ position: 'bottomright' }).addTo(map);
 
+    markersLayer = L.layerGroup().addTo(map); // Initialize the layer group
     allWards.forEach(ward => placeMarker(ward));
 }
 
@@ -78,7 +120,7 @@ function placeMarker(ward) {
         fillColor: color,
         fillOpacity: 0.12,
         weight: 1,
-    }).addTo(map);
+    }).addTo(markersLayer); // Add to group instead of map directly
 
     // Main circle marker
     const marker = L.circleMarker([lat, lon], {
@@ -87,7 +129,7 @@ function placeMarker(ward) {
         fillColor: color,
         fillOpacity: 0.9,
         weight: 2,
-    }).addTo(map);
+    }).addTo(markersLayer); // Add to group
 
     marker.bindTooltip(
         `<b>${ward.location}</b><br>${ward.flood_risk} Risk &nbsp;|&nbsp; Score: ${ward.readiness_score}`,
@@ -131,7 +173,7 @@ function renderWardList(wards) {
       <div class="ward-risk-dot ${ward.flood_risk}"></div>
       <div class="ward-info">
         <div class="ward-name">${ward.location}</div>
-        <div class="ward-meta">${ward.flood_risk} Risk &nbsp;·&nbsp; Score ${ward.readiness_score}</div>
+        <div class="ward-meta">${ward.region || 'NCR'} &nbsp;·&nbsp; ${ward.flood_risk} Risk &nbsp;·&nbsp; Score ${ward.readiness_score}</div>
       </div>
       <div class="grade-badge ${ward.readiness_grade}">${ward.readiness_grade}</div>
     `;
@@ -173,9 +215,9 @@ function renderTopStats() {
     const rb = summary.risk_breakdown || {};
     const set = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
     set('statTotal', summary.total_wards);
-    set('statHigh', rb.High ?? 0);
-    set('statMod', rb.Moderate ?? 0);
-    set('statLow', rb.Low ?? 0);
+    set('statHigh', rb.High || 0);
+    set('statMod', rb.Moderate || 0);
+    set('statLow', rb.Low || 0);
     set('statAvgScore', summary.avg_readiness);
 }
 
@@ -212,7 +254,7 @@ function renderBarChart() {
     barChart = new Chart(ctx, {
         type: 'bar',
         data: {
-            labels: sorted.map(w => w.location.split(' ')[0]),
+            labels: sorted.map(w => w.location),
             datasets: [{
                 label: 'Readiness',
                 data: sorted.map(w => w.readiness_score),
@@ -228,6 +270,7 @@ function renderBarChart() {
             indexAxis: 'y',
             responsive: true,
             maintainAspectRatio: false,
+            layout: { padding: { left: 10 } },
             scales: {
                 x: { min: 0, max: 100, grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: '#7d8590', font: { size: 9 } } },
                 y: { grid: { display: false }, ticks: { color: '#7d8590', font: { size: 9 } } },
@@ -241,6 +284,25 @@ function renderBarChart() {
         },
     });
 }
+
+/**
+ * Update existing charts with new data instead of re-rendering completely
+ */
+function updateCharts() {
+    if (doughnutChart) {
+        const rb = summary.risk_breakdown || {};
+        doughnutChart.data.datasets[0].data = [rb.High ?? 0, rb.Moderate ?? 0, rb.Low ?? 0];
+        doughnutChart.update();
+    }
+    if (barChart) {
+        const sorted = [...allWards].sort((a, b) => a.readiness_score - b.readiness_score).slice(0, 12);
+        barChart.data.labels = sorted.map(w => w.location);
+        barChart.data.datasets[0].data = sorted.map(w => w.readiness_score);
+        barChart.data.datasets[0].backgroundColor = sorted.map(w => GRADE_COLOR[w.readiness_grade] + 'cc');
+        barChart.update();
+    }
+}
+
 
 // ── Ward Detail ────────────────────────────────────────────────────────────────
 function renderDetail(ward) {
@@ -267,7 +329,7 @@ function renderDetail(ward) {
     <div class="detail-header">
       <div>
         <div class="detail-title">${ward.location}</div>
-        <div class="detail-id">${ward.ward_id} &nbsp;·&nbsp; Pop. ${ward.population.toLocaleString()}</div>
+        <div class="detail-id">${ward.ward_id} &nbsp;·&nbsp; ${ward.region || 'NCR'} &nbsp;·&nbsp; Pop. ${ward.population.toLocaleString()}</div>
       </div>
       <div class="risk-badge ${ward.flood_risk}">${ward.flood_risk}</div>
     </div>
@@ -276,9 +338,9 @@ function renderDetail(ward) {
       <div class="score-val" style="color:${scoreColor}">${ward.readiness_score}</div>
       <div class="score-sub">Readiness Score &nbsp;|&nbsp; Grade <b>${ward.readiness_grade}</b></div>
     </div>
-
     <div class="detail-grid">
       <div class="detail-cell"><div class="dc-label">Rainfall</div><div class="dc-val">${ward.inputs.rainfall_mm_hr} mm/hr</div></div>
+      <div class="detail-cell"><div class="dc-label">Duration</div><div class="dc-val">${ward.inputs.rain_duration_hrs} hrs</div></div>
       <div class="detail-cell"><div class="dc-label">Elevation</div><div class="dc-val">${ward.inputs.elevation_m} m</div></div>
       <div class="detail-cell"><div class="dc-label">Drainage Cap.</div><div class="dc-val">${ward.inputs.drainage_capacity_mm_hr} mm/hr</div></div>
       <div class="detail-cell"><div class="dc-label">Area</div><div class="dc-val">${ward.area_km2} km²</div></div>
@@ -288,11 +350,27 @@ function renderDetail(ward) {
       <div class="detail-cell"><div class="dc-label">Flood Events</div><div class="dc-val">${ward.infrastructure.historical_flood_events} (5yr)</div></div>
     </div>
 
+    ${ward.explanation && ward.explanation.length > 0 ? `
+      <div class="section-label" style="margin-top:10px;">Risk Factors & Reasoning</div>
+      <div class="reasoning-box" style="margin-top:4px;">
+        ${ward.explanation.map(e => `<div class="reason-item"><span>•</span> ${e}</div>`).join('')}
+      </div>
+    ` : ''}
+
     <div class="section-label" style="margin-top:10px;">Readiness Breakdown</div>
     <div class="sub-bars">${subBars}</div>
 
-    <div class="section-label" style="margin-top:6px;">Recommendations</div>
+    <div class="section-label" style="margin-top:6px;">City Recommendations</div>
     <div class="recs-list">${recs}</div>
+
+    ${ward.risk_recommendation ? `
+      <div class="recommendation-engine-box">
+        <div class="re-content">
+          <div class="re-icon">${ward.flood_risk === 'High' ? '🚨' : ward.flood_risk === 'Moderate' ? '⚠️' : '✅'}</div>
+          <div>${ward.risk_recommendation}</div>
+        </div>
+      </div>
+    ` : ''}
   `;
 }
 

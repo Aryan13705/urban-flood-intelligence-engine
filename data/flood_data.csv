@@ -1,0 +1,26 @@
+ward_id,location,region,rainfall_mm_hr,elevation_m,drainage_capacity_mm_hr,latitude,longitude,population,area_km2,drain_length_km,pump_count,days_since_last_drain_clean,historical_flood_events
+D01,Connaught Place,Central Delhi,45,25,22,28.6315,77.2167,15000,5.2,12.5,4,45,1
+D02,Chandni Chowk,North Delhi,60,18,10,28.6600,77.2300,120000,3.5,8.2,3,120,5
+D03,Hauz Khas,South Delhi,25,45,28,28.5494,77.2001,45000,6.8,15.0,5,30,0
+D04,Rohini,North West Delhi,35,35,20,28.7041,77.1025,250000,18.5,42.0,8,60,2
+D05,Dwarka,South West Delhi,30,40,25,28.5823,77.0500,180000,22.0,55.0,10,40,1
+D06,Saket,South Delhi,28,38,24,28.5245,77.2100,75000,8.2,18.5,4,55,1
+D07,Lajpat Nagar,South East Delhi,50,22,15,28.5683,77.2400,95000,4.8,12.0,3,90,3
+D08,Janakpuri,West Delhi,32,30,22,28.6214,77.0877,110000,9.5,22.5,5,75,2
+D09,Laxmi Nagar,East Delhi,70,12,12,28.6300,77.2700,140000,4.2,10.5,4,150,4
+D10,Mayur Vihar,East Delhi,65,10,14,28.5900,77.3000,85000,5.5,14.0,6,130,4
+D11,Karol Bagh,Central Delhi,48,28,18,28.6500,77.1900,105000,4.5,11.2,4,110,3
+D12,Civil Lines,North Delhi,55,15,16,28.6750,77.2250,55000,7.2,18.0,5,85,3
+D13,Model Town,North Delhi,40,20,20,28.7000,77.1900,70000,6.5,16.5,4,65,2
+D14,Pitampura,North West Delhi,30,32,22,28.7033,77.1323,125000,10.2,28.0,6,50,1
+D15,Vasant Kunj,South West Delhi,20,85,35,28.5290,77.1500,65000,12.5,32.0,5,25,0
+G01,Cyber City,Gurugram,35,42,30,28.4950,77.0880,25000,4.5,10.0,6,40,1
+G02,Sector 29,Gurugram,30,38,25,28.4650,77.0700,15000,3.2,8.5,4,35,1
+G03,Sushant Lok,Gurugram,40,35,22,28.4600,77.0800,55000,6.8,15.5,5,60,2
+G04,Golf Course Road,Gurugram,25,55,35,28.4400,77.1000,40000,10.5,24.0,7,30,0
+N01,Sector 18,Noida,55,18,15,28.5670,77.3210,35000,3.5,9.0,5,110,3
+N02,Sector 62,Noida,45,22,20,28.6200,77.3700,60000,8.2,20.0,6,70,2
+N03,Sector 15,Noida,52,16,14,28.5800,77.3100,45000,4.2,11.5,4,140,4
+GH01,Indirapuram,Ghaziabad,58,20,16,28.6400,77.3700,180000,12.0,35.0,8,125,3
+GH02,Kaushambi,Ghaziabad,62,14,12,28.6450,77.3200,55000,4.5,10.2,4,160,4
+F01,Sector 15,Faridabad,42,25,18,28.4100,77.3200,40000,5.8,14.5,4,90,2
